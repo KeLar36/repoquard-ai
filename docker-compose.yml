@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: repoguard-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: secretpassword
+      POSTGRES_DB: repoguard
+    ports:
+      - "5434:5432"
+    volumes:
+      - repoguard_pg_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    container_name: repoguard-redis
+    restart: unless-stopped
+    ports:
+      - "6380:6379"
+    volumes:
+      - repoguard_redis_data:/data
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: repoguard-qdrant
+    restart: unless-stopped
+    ports:
+      - "6335:6333"
+    volumes:
+      - repoguard_qdrant_data:/qdrant/storage
+
+volumes:
+  repoguard_pg_data:
+  repoguard_redis_data:
+  repoguard_qdrant_data:
