@@ -7,7 +7,9 @@ import {
   ZodTypeProvider,
 } from "fastify-type-provider-zod";
 import { z } from "zod";
+import { startAgentWorker } from "./workers/agent.worker.js";
 import prismaPlugin from "./plugins/prisma.js";
+import queuePlugin from "./plugins/queue.js";
 
 const app = Fastify({
   logger: true,
@@ -18,7 +20,8 @@ app.setSerializerCompiler(serializerCompiler);
 
 await app.register(cors, { origin: true });
 await app.register(prismaPlugin);
-
+await app.register(queuePlugin);
+startAgentWorker(app);
 app.get(
   "/api/health",
   {
@@ -29,21 +32,55 @@ app.get(
           service: z.string(),
           database: z.literal("connected"),
           timestamp: z.string(),
+          redis: z.literal("connected"),
         }),
       },
     },
   },
   async () => {
     await app.prisma.$queryRaw`SELECT 1`;
+    await app.redis.ping();
 
     return {
       status: "ok" as const,
       service: "repoguard-ai-agent",
       database: "connected" as const,
       timestamp: new Date().toISOString(),
+      redis: "connected" as const,
     };
   },
 );
+
+app.post("/api/runs/test", async () => {
+  const repo = await app.prisma.repository.upsert({
+    where: { githubRepoId: 999999 },
+    update: {},
+    create: {
+      githubRepoId: 999999,
+      owner: "KeLar36",
+      name: "repoguard-ai-sandbox",
+      fullName: "KeLar36/repoguard-ai-sandbox",
+      installationId: 123456,
+    },
+  });
+
+  const run = await app.prisma.agentRun.create({
+    data: {
+      repositoryId: repo.id,
+      triggerType: "PR_REVIEW",
+      targetNumber: 1,
+      targetTitle: "Test PR pipeline",
+      status: "QUEUED",
+    },
+  });
+
+  await app.agentQueue.add("process-run", { runId: run.id });
+
+  return {
+    message: "Test run queued",
+    runId: run.id,
+  };
+});
 
 const shutdown = async (signal: string) => {
   app.log.info(`Received ${signal}. Starting graceful shutdown...`);

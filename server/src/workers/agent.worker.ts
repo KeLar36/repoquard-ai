@@ -1,0 +1,85 @@
+import { Worker, Job } from "bullmq";
+import { FastifyInstance } from "fastify";
+import { Redis } from "ioredis";
+import { AGENT_QUEUE_NAME, AgentJobPayload } from "../plugins/queue.js";
+
+export function startAgentWorker(app: FastifyInstance) {
+  const redisUrl = process.env.REDIS_URL || "redis://localhost:6379";
+
+  const workerConnection = new Redis(redisUrl, {
+    maxRetriesPerRequest: null,
+  });
+
+  const worker = new Worker<AgentJobPayload>(
+    AGENT_QUEUE_NAME,
+    async (job: Job<AgentJobPayload>) => {
+      const { runId } = job.data;
+      const startedAt = Date.now();
+
+      app.log.info({ jobId: job.id, runId }, "Worker picked up agent run");
+
+      const run = await app.prisma.agentRun.update({
+        where: { id: runId },
+        data: { status: "RUNNING" },
+        include: { repository: true },
+      });
+
+      await app.prisma.traceStep.create({
+        data: {
+          runId: run.id,
+          nodeName: "pipeline_init",
+          stepOrder: 1,
+          inputData: {
+            triggerType: run.triggerType,
+            targetNumber: run.targetNumber,
+            repo: run.repository.fullName,
+          },
+          outputData: {
+            message: "Worker successfully initialized execution context",
+          },
+          tokensUsed: 0,
+          latencyMs: Date.now() - startedAt,
+        },
+      });
+
+      await app.prisma.agentRun.update({
+        where: { id: runId },
+        data: {
+          status: "COMPLETED",
+          riskLevel: "LOW",
+          summary: "Pipeline skeleton executed successfully.",
+          durationMs: Date.now() - startedAt,
+        },
+      });
+
+      app.log.info({ jobId: job.id, runId }, "Agent run completed");
+    },
+    {
+      connection: workerConnection,
+      concurrency: 2,
+    },
+  );
+
+  worker.on("failed", async (job, err) => {
+    app.log.error({ jobId: job?.id, err: err.message }, "Agent job failed");
+
+    if (job && job.attemptsMade >= (job.opts.attempts ?? 1)) {
+      await app.prisma.agentRun.update({
+        where: { id: job.data.runId },
+        data: {
+          status: "FAILED",
+          errorMessage: err.message,
+        },
+      });
+    }
+  });
+
+  app.addHook("onClose", async () => {
+    await worker.close();
+    await workerConnection.quit();
+    app.log.info("Agent worker and its Redis connection closed");
+  });
+
+  app.log.info("Agent worker started and listening for jobs");
+  return worker;
+}
