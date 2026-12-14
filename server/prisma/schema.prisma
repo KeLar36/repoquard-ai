@@ -1,0 +1,120 @@
+generator client {
+    provider = "prisma-client-js"
+}
+
+datasource db {
+    provider = "postgresql"
+}
+
+enum TriggerType {
+  PR_REVIEW
+  ISSUE_TRIAGE
+}
+
+enum RunStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum RiskLevel {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum CommentSeverity {
+  CRITICAL
+  WARNING
+  SUGGESTION
+}
+
+enum CommentCategory {
+  BUG
+  SECURITY
+  PERFORMANCE
+  ARCHITECTURE
+  TYPES
+}
+
+model Repository {
+  id             String     @id @default(uuid())
+  githubRepoId   Int        @unique
+  owner          String
+  name           String
+  fullName       String     @unique
+  installationId Int
+  isActive       Boolean    @default(true)
+  indexedAt      DateTime?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  runs           AgentRun[]
+}
+
+model AgentRun {
+  id             String          @id @default(uuid())
+  repositoryId   String
+  repository     Repository      @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  triggerType    TriggerType
+  targetNumber   Int
+  targetTitle    String?
+  commitSha      String?
+  deliveryId     String?         @unique
+
+  status         RunStatus       @default(QUEUED)
+  riskLevel      RiskLevel?
+  summary        String?         @db.Text
+  errorMessage   String?         @db.Text
+
+  totalTokens    Int             @default(0)
+  durationMs     Int?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  steps          TraceStep[]
+  comments       ReviewComment[]
+
+  @@index([repositoryId, createdAt(sort: Desc)])
+}
+
+model TraceStep {
+  id           String    @id @default(uuid())
+  runId        String
+  run          AgentRun  @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  nodeName     String
+  stepOrder    Int
+  inputData    Json?
+  outputData   Json?
+  tokensUsed   Int       @default(0)
+  latencyMs    Int       @default(0)
+  createdAt    DateTime  @default(now())
+
+  @@index([runId, stepOrder])
+}
+
+model ReviewComment {
+  id             String          @id @default(uuid())
+  runId          String
+  run            AgentRun        @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  filePath       String
+  lineNumber     Int
+  severity       CommentSeverity
+  category       CommentCategory
+  title          String
+  body           String          @db.Text
+  suggestedCode  String?         @db.Text
+
+  confidence     Float           @default(1.0)
+  wasFilteredOut Boolean         @default(false)
+  filterReason   String?
+  githubReviewId Int?
+
+  createdAt      DateTime        @default(now())
+
+  @@index([runId])
+}
