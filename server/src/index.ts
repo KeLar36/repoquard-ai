@@ -10,6 +10,8 @@ import { z } from "zod";
 import { startAgentWorker } from "./workers/agent.worker.js";
 import prismaPlugin from "./plugins/prisma.js";
 import queuePlugin from "./plugins/queue.js";
+import rawBody from "fastify-raw-body";
+import { webhookRoutes } from "./routes/webhooks.js";
 
 const app = Fastify({
   logger: true,
@@ -51,36 +53,14 @@ app.get(
   },
 );
 
-app.post("/api/runs/test", async () => {
-  const repo = await app.prisma.repository.upsert({
-    where: { githubRepoId: 999999 },
-    update: {},
-    create: {
-      githubRepoId: 999999,
-      owner: "KeLar36",
-      name: "repoguard-ai-sandbox",
-      fullName: "KeLar36/repoguard-ai-sandbox",
-      installationId: 123456,
-    },
-  });
-
-  const run = await app.prisma.agentRun.create({
-    data: {
-      repositoryId: repo.id,
-      triggerType: "PR_REVIEW",
-      targetNumber: 1,
-      targetTitle: "Test PR pipeline",
-      status: "QUEUED",
-    },
-  });
-
-  await app.agentQueue.add("process-run", { runId: run.id });
-
-  return {
-    message: "Test run queued",
-    runId: run.id,
-  };
+await app.register(rawBody, {
+  field: "rawBody",
+  global: false,
+  encoding: "utf8",
+  runFirst: true,
 });
+
+await app.register(webhookRoutes, { prefix: "/api/webhooks" });
 
 const shutdown = async (signal: string) => {
   app.log.info(`Received ${signal}. Starting graceful shutdown...`);
