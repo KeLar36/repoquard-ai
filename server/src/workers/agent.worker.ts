@@ -2,6 +2,7 @@ import { Worker, Job } from "bullmq";
 import { FastifyInstance } from "fastify";
 import { Redis } from "ioredis";
 import { AGENT_QUEUE_NAME, AgentJobPayload } from "../plugins/queue.js";
+import { getPullRequestFiles } from "../services/github.service.js";
 
 export function startAgentWorker(app: FastifyInstance) {
   const redisUrl = process.env.REDIS_URL || "redis://localhost:6379";
@@ -24,21 +25,36 @@ export function startAgentWorker(app: FastifyInstance) {
         include: { repository: true },
       });
 
+      const diffStart = Date.now();
+      const files = await getPullRequestFiles({
+        installationId: run.repository.installationId,
+        owner: run.repository.owner,
+        repo: run.repository.name,
+        pullNumber: run.targetNumber,
+      });
+
       await app.prisma.traceStep.create({
         data: {
           runId: run.id,
-          nodeName: "pipeline_init",
+          nodeName: "diff_parser",
           stepOrder: 1,
           inputData: {
-            triggerType: run.triggerType,
-            targetNumber: run.targetNumber,
             repo: run.repository.fullName,
+            pullNumber: run.targetNumber,
+            commitSha: run.commitSha,
           },
           outputData: {
-            message: "Worker successfully initialized execution context",
+            changedFilesCount: files.length,
+            files: files.map((f) => ({
+              filename: f.filename,
+              status: f.status,
+              additions: f.additions,
+              deletions: f.deletions,
+              patch: f.patch ?? null,
+            })),
           },
           tokensUsed: 0,
-          latencyMs: Date.now() - startedAt,
+          latencyMs: Date.now() - diffStart,
         },
       });
 
@@ -47,7 +63,7 @@ export function startAgentWorker(app: FastifyInstance) {
         data: {
           status: "COMPLETED",
           riskLevel: "LOW",
-          summary: "Pipeline skeleton executed successfully.",
+          summary: `Fetched ${files.length} changed file(s) from PR #${run.targetNumber}.`,
           durationMs: Date.now() - startedAt,
         },
       });

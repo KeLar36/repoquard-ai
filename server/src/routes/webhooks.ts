@@ -80,6 +80,17 @@ export async function webhookRoutes(app: FastifyInstance) {
       });
 
       const pr = payload.pull_request;
+
+      const existingRun = await app.prisma.agentRun.findUnique({
+        where: { deliveryId },
+      });
+
+      if (existingRun) {
+        return reply.code(200).send({
+          duplicate: true,
+          runId: existingRun.id,
+        });
+      }
       const run = await app.prisma.agentRun.create({
         data: {
           repositoryId: repo.id,
