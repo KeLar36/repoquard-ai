@@ -43,6 +43,83 @@ export function createInstallationOctokit(installationId: number): Octokit {
   });
 }
 
+const ALLOWED_EXTENSIONS = new Set([
+  ".ts",
+  ".tsx",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".json",
+  ".md",
+  ".prisma",
+  ".yml",
+  ".yaml",
+  ".sql",
+]);
+
+const IGNORED_PATH_PARTS = [
+  "node_modules/",
+  "dist/",
+  "build/",
+  ".next/",
+  "coverage/",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+];
+
+function shouldIndexPath(filePath: string): boolean {
+  if (IGNORED_PATH_PARTS.some((part) => filePath.includes(part))) return false;
+  const dotIndex = filePath.lastIndexOf(".");
+  if (dotIndex === -1) return false;
+  const ext = filePath.slice(dotIndex).toLowerCase();
+  return ALLOWED_EXTENSIONS.has(ext);
+}
+
+export async function getRepositoryFiles(params: {
+  installationId: number;
+  owner: string;
+  repo: string;
+  ref?: string;
+}): Promise<Array<{ path: string; content: string }>> {
+  const octokit = createInstallationOctokit(params.installationId);
+
+  const branchRef = params.ref ?? "HEAD";
+  const { data: treeData } = await octokit.rest.git.getTree({
+    owner: params.owner,
+    repo: params.repo,
+    tree_sha: branchRef,
+    recursive: "true",
+  });
+
+  const targetFiles = treeData.tree.filter(
+    (item) =>
+      item.type === "blob" &&
+      item.path &&
+      item.sha &&
+      (item.size ?? 0) < 200_000 && // пропускаємо гігантські файли >200KB
+      shouldIndexPath(item.path),
+  );
+
+  const results: Array<{ path: string; content: string }> = [];
+
+  for (const file of targetFiles) {
+    const { data: blob } = await octokit.rest.git.getBlob({
+      owner: params.owner,
+      repo: params.repo,
+      file_sha: file.sha!,
+    });
+
+    const content = Buffer.from(blob.content, "base64").toString("utf-8");
+    if (content.trim().length > 0) {
+      results.push({ path: file.path!, content });
+    }
+  }
+
+  return results;
+}
+
 export interface InlineReviewComment {
   path: string;
   line: number;
