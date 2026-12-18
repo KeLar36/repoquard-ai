@@ -2,7 +2,10 @@ import { Worker, Job } from "bullmq";
 import { FastifyInstance } from "fastify";
 import { Redis } from "ioredis";
 import { AGENT_QUEUE_NAME, AgentJobPayload } from "../plugins/queue.js";
-import { getPullRequestFiles } from "../services/github.service.js";
+import {
+  getPullRequestFiles,
+  postPullRequestReview,
+} from "../services/github.service.js";
 
 export function startAgentWorker(app: FastifyInstance) {
   const redisUrl = process.env.REDIS_URL || "redis://localhost:6379";
@@ -56,6 +59,16 @@ export function startAgentWorker(app: FastifyInstance) {
           tokensUsed: 0,
           latencyMs: Date.now() - diffStart,
         },
+      });
+
+      await postPullRequestReview({
+        installationId: run.repository.installationId,
+        owner: run.repository.owner,
+        repo: run.repository.name,
+        pullNumber: run.targetNumber,
+        commitId: run.commitSha ?? undefined,
+        event: "COMMENT",
+        body: `🤖 **RepoGuard AI** перевірив PR #${run.targetNumber}.\nЗнайдено змінених файлів: **${files.length}**.\n*(Тестовий коментар перед підключенням LangGraph + Qdrant)*`,
       });
 
       await app.prisma.agentRun.update({

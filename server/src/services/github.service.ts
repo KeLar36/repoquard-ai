@@ -43,6 +43,46 @@ export function createInstallationOctokit(installationId: number): Octokit {
   });
 }
 
+export interface InlineReviewComment {
+  path: string;
+  line: number;
+  body: string;
+  side?: "RIGHT" | "LEFT";
+}
+
+export async function postPullRequestReview(params: {
+  installationId: number;
+  owner: string;
+  repo: string;
+  pullNumber: number;
+  commitId?: string;
+  body: string;
+  event?: "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
+  comments?: InlineReviewComment[];
+}): Promise<{ reviewId: number; htmlUrl: string }> {
+  const octokit = createInstallationOctokit(params.installationId);
+
+  const { data } = await octokit.rest.pulls.createReview({
+    owner: params.owner,
+    repo: params.repo,
+    pull_number: params.pullNumber,
+    commit_id: params.commitId,
+    body: params.body,
+    event: params.event ?? "COMMENT",
+    comments: params.comments?.map((c) => ({
+      path: c.path,
+      line: c.line,
+      side: c.side ?? "RIGHT",
+      body: c.body,
+    })),
+  });
+
+  return {
+    reviewId: data.id,
+    htmlUrl: data.html_url,
+  };
+}
+
 export async function getPullRequestFiles(params: {
   installationId: number;
   owner: string;
