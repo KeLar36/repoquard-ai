@@ -56,6 +56,70 @@ export async function upsertCodeChunks(
   });
 }
 
+
+export interface CodeSearchHit {
+  score: number;
+  repoFullName: string;
+  filePath: string;
+  content: string;
+}
+
+export async function searchSimilarCode(params: {
+  repoFullName: string;
+  queryVector: number[];
+  limit?: number;
+  scoreThreshold?: number;
+}): Promise<CodeSearchHit[]> {
+  const qdrantUrl = process.env.QDRANT_URL ?? "http://localhost:6335";
+  const collectionName = "repoguard_code_chunks";
+
+  const res = await fetch(
+    `${qdrantUrl}/collections/${collectionName}/points/search`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        vector: params.queryVector,
+        limit: params.limit ?? 5,
+        score_threshold: params.scoreThreshold ?? 0.5,
+        with_payload: true,
+        filter: {
+          must: [
+            {
+              key: "repoFullName",
+              match: { value: params.repoFullName },
+            },
+          ],
+        },
+      }),
+    },
+  );
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`Qdrant search failed (${res.status}): ${text}`);
+  }
+
+  const data = (await res.json()) as {
+    result: Array<{
+      score: number;
+      payload?: {
+        repoFullName?: string;
+        filePath?: string;
+        content?: string;
+      };
+    }>;
+  };
+
+  return data.result.map((hit) => ({
+    score: hit.score,
+    repoFullName: hit.payload?.repoFullName ?? params.repoFullName,
+    filePath: hit.payload?.filePath ?? "unknown",
+    content: hit.payload?.content ?? "",
+  }));
+}
+
+
 export async function queryRepoCode(params: {
   repoFullName: string;
   queryEmbedding: number[];
