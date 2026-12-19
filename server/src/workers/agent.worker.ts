@@ -11,6 +11,7 @@ import {
   searchSimilarCode,
   type CodeSearchHit,
 } from "../services/qdrant.service.js";
+import { generatePrReview } from "../services/llm-reviewer.service.js";
 
 function buildSearchQuery(
   files: Array<{ filename: string; patch?: string }>,
@@ -87,12 +88,21 @@ export function startAgentWorker(app: FastifyInstance) {
       if (queryText.trim().length > 0) {
         try {
           const queryVector = await embedText(queryText);
-          relatedChunks = await searchSimilarCode({
+          const rawChunks = await searchSimilarCode({
             repoFullName: run.repository.fullName,
             queryVector,
-            limit: 5,
+            limit: 15,
             scoreThreshold: 0.5,
           });
+
+          const seenFiles = new Set<string>();
+          relatedChunks = rawChunks
+            .filter((c) => {
+              if (seenFiles.has(c.filePath)) return false;
+              seenFiles.add(c.filePath);
+              return true;
+            })
+            .slice(0, 5);
         } catch (err) {
           ragError = err instanceof Error ? err.message : String(err);
           app.log.warn(
@@ -101,7 +111,6 @@ export function startAgentWorker(app: FastifyInstance) {
           );
         }
       }
-
       await app.prisma.traceStep.create({
         data: {
           runId: run.id,
@@ -124,16 +133,54 @@ export function startAgentWorker(app: FastifyInstance) {
         },
       });
 
-      // Формуємо список контексту для коментаря (потім піде в промпт LLM)
       const contextSection =
         relatedChunks.length > 0
           ? `\n\n**Релевантний контекст із Qdrant (${relatedChunks.length}):**\n` +
-            relatedChunks
-              .map((c) => `- \`${c.filePath}\` (score: \`${c.score.toFixed(4)}\`)`)
-              .join("\n")
+          relatedChunks
+            .map((c) => `- \`${c.filePath}\` (score: \`${c.score.toFixed(4)}\`)`)
+            .join("\n")
           : ragError
             ? `\n\n*RAG-контекст тимчасово недоступний: ${ragError}*`
             : `\n\n*Релевантний контекст у Qdrant не знайдено (перевір індексацію репо).*`;
+
+      const llmStart = Date.now();
+      const review = await generatePrReview({
+        repoFullName: run.repository.fullName,
+        pullNumber: run.targetNumber,
+        files,
+        ragChunks: relatedChunks,
+      });
+
+      await app.prisma.traceStep.create({
+        data: {
+          runId: run.id,
+          nodeName: "llm_reviewer",
+          stepOrder: 3,
+          inputData: {
+            changedFilesCount: files.length,
+            ragChunksUsed: relatedChunks.length,
+          },
+          outputData: {
+            riskLevel: review.riskLevel,
+            summary: review.summary,
+            findingsCount: review.findings.length,
+          },
+          tokensUsed: review.tokensUsed,
+          latencyMs: Date.now() - llmStart,
+        },
+      });
+
+      const findingsSection =
+        review.findings.length > 0
+          ? `\n\n### Зауваження (${review.findings.length})\n` +
+          review.findings
+            .map(
+              (f) =>
+                `- **[${f.severity}] \`${f.file}\` — ${f.title}**\n  ${f.details}` +
+                (f.suggestion ? `\n  *Порада:* ${f.suggestion}` : ""),
+            )
+            .join("\n\n")
+          : "\n\nКритичних зауважень не виявлено.";
 
       await postPullRequestReview({
         installationId: run.repository.installationId,
@@ -142,15 +189,15 @@ export function startAgentWorker(app: FastifyInstance) {
         pullNumber: run.targetNumber,
         commitId: run.commitSha ?? undefined,
         event: "COMMENT",
-        body: `🤖 **RepoGuard AI** перевірив PR #${run.targetNumber}.\nЗнайдено змінених файлів: **${files.length}**.${contextSection}`,
+        body: `🤖 **RepoGuard AI** перевірив PR #${run.targetNumber}.\n\n**Рівень ризику:** \`${review.riskLevel}\`\n**Підсумок:** ${review.summary}${findingsSection}${contextSection}`,
       });
 
       await app.prisma.agentRun.update({
         where: { id: runId },
         data: {
           status: "COMPLETED",
-          riskLevel: "LOW",
-          summary: `Fetched ${files.length} changed file(s) and ${relatedChunks.length} RAG chunk(s) from PR #${run.targetNumber}.`,
+          riskLevel: review.riskLevel,
+          summary: review.summary,
           durationMs: Date.now() - startedAt,
         },
       });
