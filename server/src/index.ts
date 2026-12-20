@@ -12,6 +12,7 @@ import prismaPlugin from "./plugins/prisma.js";
 import queuePlugin from "./plugins/queue.js";
 import rawBody from "fastify-raw-body";
 import { webhookRoutes } from "./routes/webhooks.js";
+import { runsRoutes } from "./routes/runs.routes.js";
 
 const app = Fastify({
   logger: true,
@@ -61,6 +62,7 @@ await app.register(rawBody, {
 });
 
 await app.register(webhookRoutes, { prefix: "/api/webhooks" });
+await app.register(runsRoutes, { prefix: "/api/runs" });
 
 const shutdown = async (signal: string) => {
   app.log.info(`Received ${signal}. Starting graceful shutdown...`);

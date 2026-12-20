@@ -1,22 +1,37 @@
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import axios from "axios";
 import {
-  ShieldCheck,
-  GitPullRequest,
-  CircleDot,
   Activity,
+  Coins,
+  GitPullRequest,
   RefreshCw,
-  Terminal,
+  ShieldCheck,
 } from "lucide-react";
-
-interface HealthResponse {
-  status: "ok";
-  service: string;
-  timestamp: string;
-}
+import { useAdaptiveLimit } from "./hooks/useAdaptiveLimit";
+import { RunsTable } from "./components/RunsTable";
+import { RunTraceDrawer } from "./components/RunTraceDrawer";
+import type { HealthResponse, RunsListResponse } from "./types/runs";
 
 export function App() {
-  const { data, isLoading, isError, refetch, isFetching } = useQuery({
+  const limit = useAdaptiveLimit();
+  const [offset, setOffset] = useState(0);
+  const [statusFilter, setStatusFilter] = useState("");
+  const [riskFilter, setRiskFilter] = useState("");
+  const [repoSearch, setRepoSearch] = useState("");
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setOffset(0);
+  }, [limit, statusFilter, riskFilter, repoSearch]);
+
+  const {
+    data: health,
+    isLoading: isHealthLoading,
+    isError: isHealthError,
+    refetch: refetchHealth,
+    isFetching: isHealthFetching,
+  } = useQuery({
     queryKey: ["health"],
     queryFn: async () => {
       const res = await axios.get<HealthResponse>("/api/health");
@@ -24,6 +39,37 @@ export function App() {
     },
     refetchInterval: 15000,
   });
+
+  const {
+    data: runsData,
+    isLoading: isRunsLoading,
+    isError: isRunsError,
+    refetch: refetchRuns,
+    isFetching: isRunsFetching,
+  } = useQuery({
+    queryKey: ["runs", { limit, offset, statusFilter, riskFilter, repoSearch }],
+    queryFn: async () => {
+      const res = await axios.get<RunsListResponse>("/api/runs", {
+        params: {
+          limit,
+          offset,
+          ...(statusFilter ? { status: statusFilter } : {}),
+          ...(riskFilter ? { riskLevel: riskFilter } : {}),
+          ...(repoSearch.trim() ? { repo: repoSearch.trim() } : {}),
+        },
+      });
+      return res.data;
+    },
+    refetchInterval: 10000,
+  });
+
+  const pageTokens =
+    runsData?.items.reduce((sum, item) => sum + item.totalTokens, 0) ?? 0;
+
+  const handleRefreshAll = () => {
+    refetchHealth();
+    refetchRuns();
+  };
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
@@ -47,30 +93,34 @@ export function App() {
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/[0.03] border border-white/10 text-xs">
               <span
                 className={`w-2 h-2 rounded-full ${
-                  isLoading
+                  isHealthLoading
                     ? "bg-amber-400 animate-pulse"
-                    : isError
+                    : isHealthError
                       ? "bg-red-500"
                       : "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.6)]"
                 }`}
               />
               <span className="text-zinc-300">
-                {isLoading
+                {isHealthLoading
                   ? "Connecting..."
-                  : isError
+                  : isHealthError
                     ? "Agent Offline"
-                    : `Connected (${data?.service})`}
+                    : `Connected (${health?.service})`}
               </span>
             </div>
 
             <button
-              onClick={() => refetch()}
-              disabled={isFetching}
+              onClick={handleRefreshAll}
+              disabled={isHealthFetching || isRunsFetching}
               className="p-2 rounded-lg bg-white/[0.04] hover:bg-purple-500/20 border border-white/10 hover:border-purple-500/40 text-zinc-300 hover:text-purple-300 transition cursor-pointer disabled:opacity-50"
-              title="Перевірити з'єднання"
+              title="Оновити дані"
             >
               <RefreshCw
-                className={`w-4 h-4 ${isFetching ? "animate-spin text-purple-400" : ""}`}
+                className={`w-4 h-4 ${
+                  isHealthFetching || isRunsFetching
+                    ? "animate-spin text-purple-400"
+                    : ""
+                }`}
               />
             </button>
           </div>
@@ -85,13 +135,13 @@ export function App() {
                 Autonomous PR Review & Issue Triage
               </h1>
               <p className="text-sm text-zinc-400 mt-1 max-w-2xl">
-                Agentic control plane for automated code reviews, AST context
-                retrieval, and GitHub issue classification.
+                Контрольна панель RepoGuard AI: історія запусків, покрокове
+                трасування, RAG-контекст і витрати токенів.
               </p>
             </div>
-            {data?.timestamp && (
+            {health?.timestamp && (
               <div className="text-xs font-mono text-purple-300 bg-purple-500/10 border border-purple-500/25 px-3 py-2 rounded-xl">
-                Last ping: {new Date(data.timestamp).toLocaleTimeString()}
+                Last ping: {new Date(health.timestamp).toLocaleTimeString()}
               </div>
             )}
           </div>
@@ -103,51 +153,65 @@ export function App() {
               <span>PR REVIEWS EXECUTED</span>
               <GitPullRequest className="w-4 h-4 text-purple-400" />
             </div>
-            <div className="mt-3 text-3xl font-bold text-white">0</div>
-            <p className="mt-1 text-xs text-zinc-500">
-              Awaiting GitHub App webhook integration
-            </p>
-          </div>
-
-          <div className="p-5 rounded-2xl bg-white/[0.02] border border-white/10">
-            <div className="flex items-center justify-between text-zinc-400 text-xs font-medium">
-              <span>ISSUES TRIAGED</span>
-              <CircleDot className="w-4 h-4 text-fuchsia-400" />
+            <div className="mt-3 text-3xl font-bold text-white">
+              {runsData?.pagination.total ?? 0}
             </div>
-            <div className="mt-3 text-3xl font-bold text-white">0</div>
             <p className="mt-1 text-xs text-zinc-500">
-              Qdrant semantic deduplication standby
+              Всього запусків за обраними фільтрами
             </p>
           </div>
 
           <div className="p-5 rounded-2xl bg-white/[0.02] border border-white/10">
             <div className="flex items-center justify-between text-zinc-400 text-xs font-medium">
-              <span>LANGGRAPH PIPELINE</span>
+              <span>TOKENS (CURRENT PAGE)</span>
+              <Coins className="w-4 h-4 text-fuchsia-400" />
+            </div>
+            <div className="mt-3 text-3xl font-bold text-white">
+              {pageTokens.toLocaleString()}
+            </div>
+            <p className="mt-1 text-xs text-zinc-500">
+              Агреговано на стороні PostgreSQL (limit {limit})
+            </p>
+          </div>
+
+          <div className="p-5 rounded-2xl bg-white/[0.02] border border-white/10">
+            <div className="flex items-center justify-between text-zinc-400 text-xs font-medium">
+              <span>AGENT PIPELINE</span>
               <Activity className="w-4 h-4 text-emerald-400" />
             </div>
             <div className="mt-3 text-xl font-semibold text-zinc-200">
-              Sprint 1 Ready
+              {isHealthError ? "Offline" : "3-Step Active"}
             </div>
             <p className="mt-1 text-xs text-zinc-500">
-              Fastify + Docker infrastructure online
+              diff_parser → rag_retriever → llm_reviewer
             </p>
           </div>
         </div>
 
-        <div className="p-8 rounded-2xl bg-white/[0.02] border border-white/10 flex flex-col items-center justify-center text-center">
-          <div className="w-12 h-12 rounded-2xl bg-purple-500/10 border border-purple-500/25 flex items-center justify-center mb-3">
-            <Terminal className="w-6 h-6 text-purple-400" />
-          </div>
-          <h2 className="text-sm font-semibold text-zinc-200">
-            Немає активних запусків агента
-          </h2>
-          <p className="text-xs text-zinc-400 mt-1 max-w-md">
-            Після підключення GitHub App та відкриття Pull Request у{" "}
-            <code className="text-purple-300">documind-ai</code> тут з’явиться
-            покрокове трасування графа та витрати токенів.
-          </p>
-        </div>
+        <RunsTable
+          runsData={runsData}
+          isLoading={isRunsLoading}
+          isError={isRunsError}
+          limit={limit}
+          offset={offset}
+          statusFilter={statusFilter}
+          riskFilter={riskFilter}
+          repoSearch={repoSearch}
+          onStatusChange={setStatusFilter}
+          onRiskChange={setRiskFilter}
+          onRepoSearchChange={setRepoSearch}
+          onPrevPage={() => setOffset((prev) => Math.max(0, prev - limit))}
+          onNextPage={() => setOffset((prev) => prev + limit)}
+          onSelectRun={setSelectedRunId}
+        />
       </main>
+
+      {selectedRunId && (
+        <RunTraceDrawer
+          runId={selectedRunId}
+          onClose={() => setSelectedRunId(null)}
+        />
+      )}
     </div>
   );
 }

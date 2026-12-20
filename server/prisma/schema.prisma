@@ -78,6 +78,8 @@ model AgentRun {
   comments       ReviewComment[]
 
   @@index([repositoryId, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
+  @@index([status, riskLevel])
 }
 
 model TraceStep {
