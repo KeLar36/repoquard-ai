@@ -161,9 +161,15 @@ export function startAgentWorker(app: FastifyInstance) {
             ragChunksUsed: relatedChunks.length,
           },
           outputData: {
+            modelUsed: review.modelUsed,
             riskLevel: review.riskLevel,
             summary: review.summary,
             findingsCount: review.findings.length,
+            analyzedFilesCount: review.analyzedFilesCount,
+            totalFilesCount: review.totalFilesCount,
+            skippedFiles: review.skippedFiles,
+            truncated: review.truncated,
+            ragChunksUsed: review.ragChunksUsed,
           },
           tokensUsed: review.tokensUsed,
           latencyMs: Date.now() - llmStart,
@@ -182,6 +188,10 @@ export function startAgentWorker(app: FastifyInstance) {
             .join("\n\n")
           : "\n\nКритичних зауважень не виявлено.";
 
+      const coverageNote = review.truncated
+        ? `\n*Частковий аналіз: ${review.analyzedFilesCount}/${review.totalFilesCount} файлів (пропущено або обрізано: ${review.skippedFiles.length}).*`
+        : "";
+
       await postPullRequestReview({
         installationId: run.repository.installationId,
         owner: run.repository.owner,
@@ -189,7 +199,7 @@ export function startAgentWorker(app: FastifyInstance) {
         pullNumber: run.targetNumber,
         commitId: run.commitSha ?? undefined,
         event: "COMMENT",
-        body: `🤖 **RepoGuard AI** перевірив PR #${run.targetNumber}.\n\n**Рівень ризику:** \`${review.riskLevel}\`\n**Підсумок:** ${review.summary}${findingsSection}${contextSection}`,
+        body: `🤖 **RepoGuard AI** перевірив PR #${run.targetNumber}.\n\n**Рівень ризику:** \`${review.riskLevel}\`\n**Підсумок:** ${review.summary}${coverageNote}${findingsSection}${contextSection}`,
       });
 
       await app.prisma.agentRun.update({
